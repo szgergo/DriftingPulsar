@@ -1,0 +1,97 @@
+#!/bin/sh
+set -eu
+
+# Keep the caller's working directory for missions, even when installed via a link.
+entry=$0
+while [ -L "$entry" ]; do
+  link=$(readlink "$entry")
+  case "$link" in
+    /*) entry=$link ;;
+    *) entry=$(dirname "$entry")/$link ;;
+  esac
+done
+root=$(CDPATH= cd -- "$(dirname "$entry")" && pwd -P)
+if [ "${1:-}" = install ]; then
+  exec sh "$root/scripts/install.sh" "$root"
+fi
+
+session=driftingpulsar-4173
+image=driftingpulsar:local
+verb=${1:-help}
+folder=
+open=false
+case "$verb" in
+  connect)
+    open=true
+    for flag in "$@"; do
+      case "$flag" in
+        --no-open) open=false ;;
+        --watch) folder=$PWD ;;
+      esac
+    done ;;
+  init) folder=$PWD ;;
+  run|watch)
+    folder=$PWD
+    if [ "$#" -gt 1 ]; then
+      folder=$(CDPATH= cd -- "$(dirname -- "$2")" && pwd -P)
+      set -- "$verb" "$(basename -- "$2")"
+    fi ;;
+esac
+
+if ! docker info >/dev/null 2>&1; then
+  echo 'Start Docker with Linux containers, then retry.' >&2
+  exit 1
+fi
+active=$(docker inspect --type container -f '{{if .State.Running}}{{.Image}}{{end}}' "$session" 2>/dev/null || :)
+case "$verb" in
+  connect)
+    if [ -n "$active" ]; then
+      echo 'Port 4173 is busy. Check for an existing server.' >&2
+      exit 1
+    fi ;;
+  status|reset|sync|scan|watch)
+    if [ -z "$active" ]; then
+      echo 'Start driftingpulsar connect first and leave it running.' >&2
+      exit 1
+    fi ;;
+esac
+if [ -n "$active" ]; then
+  image=$active
+elif [ "${DRIFTINGPULSAR_OFFLINE:-0}" = 1 ]; then
+  docker image inspect "$image" >/dev/null || { echo 'Build the game online first.' >&2; exit 1; }
+else
+  echo 'Preparing Drifting Pulsar in Docker…' >&2
+  image=$(docker build -q -t "$image" "$root")
+fi
+
+open_browser() {
+  url=http://driftingpulsar.localhost:4173/mothership
+  case "$(uname -s)" in
+    Darwin) opener=/usr/bin/open ;;
+    *) opener=xdg-open ;;
+  esac
+  # The browser lives on the host. Wait for the server, not just the published port.
+  for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    sleep 1
+    if docker logs "$session" 2>/dev/null | grep -q 'Alternative address:'; then
+      "$opener" "$url" >/dev/null 2>&1 || echo "Open $url in your browser." >&2
+      return
+    fi
+  done
+  echo "Open $url in your browser once the session starts." >&2
+}
+
+set -- "$image" "$@"
+if [ -n "$folder" ]; then
+  set -- --mount "type=bind,src=$folder,dst=/missions" -e "PULSAR_FOLDER=$folder/" "$@"
+fi
+if [ "$verb" = connect ]; then
+  set -- --name "$session" -p 127.0.0.1:4173:4173 "$@"
+  if $open; then open_browser </dev/null & fi
+elif [ -n "$active" ]; then
+  set -- --network "container:$session" "$@"
+else
+  set -- --network none "$@"
+fi
+if [ -t 0 ] && [ -t 1 ]; then set -- -it "$@"; fi
+exec docker run --rm --init --user "$(id -u):$(id -g)" "$@"
