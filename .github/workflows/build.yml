@@ -1,0 +1,16 @@
+name: Build Drifting Pulsar
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run Maven verification and build the game image
+        run: docker build -t driftingpulsar:local .
